@@ -1,0 +1,167 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 759d2c936a404a5eb28f486bbc29ebac
+      name: Templates/Databases
+  templates:
+    - uuid: e5435e61b86c4d59a22998146331bada
+      template: 'PostgreSQL replication by Zabbix agent'
+      name: 'PostgreSQL replication by Zabbix agent'
+      description: |
+        Streaming replication health of one PostgreSQL server (primary or standby):
+        role, replay lag, streaming standbys, inactive replication slots and the WAL they retain.
+
+        Needs userparameters/userparameter_pg_replication.conf on the agent, psql on the host,
+        and a login with pg_monitor whose password is in ~zabbix/.pgpass.
+        Works with Zabbix agent and Zabbix agent 2 (UserParameter).
+
+        https://github.com/ihebooo/zabbix-templates
+      groups:
+        - name: Templates/Databases
+      items:
+        - uuid: b7d140b8497d4905ad0b3063dea70f08
+          name: 'PostgreSQL: role'
+          key: 'pg.repl.is_standby["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"]'
+          delay: '{$PG.REPL.INTERVAL}'
+          description: '0 = primary, 1 = standby (in recovery).'
+          valuemap:
+            name: 'PostgreSQL role'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          tags:
+            - tag: component
+              value: replication
+          triggers:
+            - uuid: af75e85b77a0476490238b3379b95b38
+              expression: 'change(/PostgreSQL replication by Zabbix agent/pg.repl.is_standby["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"])<>0'
+              name: 'PostgreSQL: role changed (failover or switchover?)'
+              opdata: 'now {ITEM.LASTVALUE1}'
+              priority: INFO
+              manual_close: 'YES'
+              description: 'The server changed from primary to standby or back. Check that it was planned and that the applications follow the new primary.'
+              tags:
+                - tag: scope
+                  value: notice
+            - uuid: a2e4652503874036bfcde1902836e518
+              expression: 'nodata(/PostgreSQL replication by Zabbix agent/pg.repl.is_standby["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"],{$PG.REPL.NODATA})=1'
+              name: 'PostgreSQL: no replication data for {$PG.REPL.NODATA}'
+              priority: AVERAGE
+              description: 'The agent cannot run the checks: PostgreSQL down, psql missing, wrong macros or .pgpass, or pg_hba.conf refuses the monitoring login.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 9be7c511652c4b40b7153d2dc7406d5f
+          name: 'PostgreSQL: replication lag'
+          key: 'pg.repl.lag_seconds["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"]'
+          delay: '{$PG.REPL.INTERVAL}'
+          units: s
+          description: 'On a standby: seconds since the last replayed transaction, 0 when everything received is replayed. Always 0 on a primary.'
+          tags:
+            - tag: component
+              value: replication
+          triggers:
+            - uuid: b20a561ecf3a4df3b74fb004d737eff1
+              expression: 'min(/PostgreSQL replication by Zabbix agent/pg.repl.lag_seconds["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"],5m)>{$PG.REPL.LAG.HIGH}'
+              name: 'PostgreSQL: standby is more than {$PG.REPL.LAG.HIGH} behind'
+              opdata: 'lag {ITEM.LASTVALUE1}'
+              priority: HIGH
+              description: 'Reads on this standby are stale and a failover now would lose data. Check the network to the primary, the standby''s disk I/O, and long queries cancelling replay.'
+              tags:
+                - tag: scope
+                  value: performance
+            - uuid: 1b2efc28fd62443ba112c8209b978861
+              expression: 'min(/PostgreSQL replication by Zabbix agent/pg.repl.lag_seconds["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"],5m)>{$PG.REPL.LAG.WARN}'
+              name: 'PostgreSQL: standby is more than {$PG.REPL.LAG.WARN} behind'
+              opdata: 'lag {ITEM.LASTVALUE1}'
+              priority: WARNING
+              dependencies:
+                - name: 'PostgreSQL: standby is more than {$PG.REPL.LAG.HIGH} behind'
+                  expression: 'min(/PostgreSQL replication by Zabbix agent/pg.repl.lag_seconds["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"],5m)>{$PG.REPL.LAG.HIGH}'
+              tags:
+                - tag: scope
+                  value: performance
+        - uuid: 606c64b05b5c4ea497e99cc6baeb9743
+          name: 'PostgreSQL: streaming standbys'
+          key: 'pg.repl.standbys["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"]'
+          delay: '{$PG.REPL.INTERVAL}'
+          description: 'Standbys streaming from this server right now (pg_stat_replication).'
+          tags:
+            - tag: component
+              value: replication
+        - uuid: 8b1d25ffa8e74096959c113d5a16fa10
+          name: 'PostgreSQL: inactive replication slots'
+          key: 'pg.repl.slots_inactive["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"]'
+          delay: '{$PG.REPL.INTERVAL}'
+          description: 'Slots with no client attached. They keep WAL until someone uses or drops them.'
+          tags:
+            - tag: component
+              value: replication
+          triggers:
+            - uuid: 068f7f82f5364f20a8112033a8fb2036
+              expression: 'min(/PostgreSQL replication by Zabbix agent/pg.repl.slots_inactive["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"],{$PG.REPL.SLOT.INACTIVE.TIME})>0'
+              name: 'PostgreSQL: replication slot inactive for {$PG.REPL.SLOT.INACTIVE.TIME}'
+              opdata: '{ITEM.LASTVALUE1} slot(s)'
+              priority: WARNING
+              description: 'A standby or logical consumer stopped using its slot. Restart it, or drop the slot (SELECT pg_drop_replication_slot(''name'')) before the retained WAL fills the disk.'
+              tags:
+                - tag: scope
+                  value: capacity
+        - uuid: 26ad254d044040a9b50760c6861cea45
+          name: 'PostgreSQL: WAL retained by slots'
+          key: 'pg.repl.slots_retained_bytes["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"]'
+          delay: '{$PG.REPL.INTERVAL}'
+          units: B
+          description: 'Largest amount of WAL a replication slot holds back.'
+          tags:
+            - tag: component
+              value: replication
+          triggers:
+            - uuid: b4419065acb64c4492ac52c03691e424
+              expression: 'last(/PostgreSQL replication by Zabbix agent/pg.repl.slots_retained_bytes["{$PG.HOST}","{$PG.PORT}","{$PG.USER}","{$PG.DB}"])>{$PG.REPL.SLOT.RETAINED.MAX}'
+              name: 'PostgreSQL: a replication slot retains more than {$PG.REPL.SLOT.RETAINED.MAX} of WAL'
+              opdata: '{ITEM.LASTVALUE1}'
+              priority: HIGH
+              description: 'pg_wal grows until the disk is full and PostgreSQL stops. Fix or drop the slot; on PostgreSQL 13+ consider max_slot_wal_keep_size.'
+              tags:
+                - tag: scope
+                  value: capacity
+      tags:
+        - tag: class
+          value: database
+        - tag: target
+          value: postgresql
+      macros:
+        - macro: '{$PG.HOST}'
+          value: 127.0.0.1
+          description: 'Where the agent connects to PostgreSQL.'
+        - macro: '{$PG.PORT}'
+          value: '5432'
+        - macro: '{$PG.USER}'
+          value: zbx_monitor
+          description: 'Login with pg_monitor; its password goes in ~zabbix/.pgpass.'
+        - macro: '{$PG.DB}'
+          value: postgres
+        - macro: '{$PG.REPL.INTERVAL}'
+          value: 1m
+        - macro: '{$PG.REPL.LAG.WARN}'
+          value: 5m
+          description: 'Warning when a standby stays this far behind for 5 minutes.'
+        - macro: '{$PG.REPL.LAG.HIGH}'
+          value: 15m
+        - macro: '{$PG.REPL.NODATA}'
+          value: 10m
+        - macro: '{$PG.REPL.SLOT.INACTIVE.TIME}'
+          value: 15m
+        - macro: '{$PG.REPL.SLOT.RETAINED.MAX}'
+          value: 10G
+          description: 'Bytes of WAL a single slot may hold back.'
+      valuemaps:
+        - uuid: 190ae5788c11443b8de34005e609db27
+          name: 'PostgreSQL role'
+          mappings:
+            - value: '0'
+              newvalue: primary
+            - value: '1'
+              newvalue: standby

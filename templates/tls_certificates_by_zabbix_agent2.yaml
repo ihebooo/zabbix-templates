@@ -1,0 +1,173 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: ba45160f6b364ab1acbd76f0f14c5f18
+      name: Templates/Applications
+  templates:
+    - uuid: d32d9475168a4bdfb43cb2b42c0a8787
+      template: 'TLS certificates by Zabbix agent 2'
+      name: 'TLS certificates by Zabbix agent 2'
+      description: |
+        Watches the TLS certificates of several HTTPS (or other TLS) endpoints from one host.
+
+        List the endpoints in {$CERT.ENDPOINTS}, separated by commas or spaces: host or host:port
+        (port 443 by default). Each endpoint gets its own items and triggers through discovery.
+        The checks run on the Zabbix agent 2 of the host the template is linked to
+        (key web.certificate.get), so that agent must be able to reach the endpoints.
+
+        https://github.com/ihebooo/zabbix-templates
+      groups:
+        - name: Templates/Applications
+      discovery_rules:
+        - uuid: 1bc69a8a3559401dbba2d1d682596c1d
+          name: 'Certificate endpoints'
+          type: SCRIPT
+          key: tls.endpoints.discovery
+          delay: '{$CERT.DISCOVERY.INTERVAL}'
+          params: |
+            var p = JSON.parse(value), out = [];
+            String(p.endpoints).split(/[\s,]+/).forEach(function (e) {
+                if (!e) {
+                    return;
+                }
+                var i = e.lastIndexOf(':');
+                var host = i > 0 ? e.substring(0, i) : e;
+                var port = i > 0 ? e.substring(i + 1) : '443';
+                out.push({'{#HOST}': host, '{#PORT}': port});
+            });
+            return JSON.stringify(out);
+          parameters:
+            - name: endpoints
+              value: '{$CERT.ENDPOINTS}'
+          lifetime: 7d
+          description: 'One discovered entry per endpoint in {$CERT.ENDPOINTS}.'
+          item_prototypes:
+            - uuid: 45fb70ae75904e93b826a00f0b66fcae
+              name: 'Certificate {#HOST}:{#PORT}: raw data'
+              key: 'web.certificate.get[{#HOST},{#PORT}]'
+              delay: '{$CERT.CHECK.INTERVAL}'
+              history: 1d
+              value_type: TEXT
+              trends: '0'
+              description: 'Certificate details as JSON, read by Zabbix agent 2. The other items are taken from it.'
+              tags:
+                - tag: component
+                  value: raw
+            - uuid: b683fc4de4e942f9a21873d07d79eefe
+              name: 'Certificate {#HOST}:{#PORT}: days left'
+              type: DEPENDENT
+              key: 'tls.cert.days_left[{#HOST},{#PORT}]'
+              value_type: FLOAT
+              units: d
+              description: 'Days until the certificate expires (negative when it has expired).'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.not_after.timestamp
+                - type: JAVASCRIPT
+                  parameters:
+                    - 'return Math.floor((Number(value) - Date.now() / 1000) / 86400);'
+              master_item:
+                key: 'web.certificate.get[{#HOST},{#PORT}]'
+              tags:
+                - tag: component
+                  value: certificate
+              trigger_prototypes:
+                - uuid: a072866fa4094443b5836beb1ed4a6c4
+                  expression: 'last(/TLS certificates by Zabbix agent 2/tls.cert.days_left[{#HOST},{#PORT}])<{$CERT.EXPIRY.HIGH}'
+                  name: 'Certificate {#HOST}:{#PORT} expires in less than {$CERT.EXPIRY.HIGH} days'
+                  opdata: '{ITEM.LASTVALUE1} left'
+                  priority: HIGH
+                  description: 'Renew the certificate now. If it is renewed automatically (ACME / certbot), the renewal has been failing for weeks.'
+                  tags:
+                    - tag: scope
+                      value: availability
+                - uuid: eb7ed8c72681408d9f295b684ce47419
+                  expression: 'last(/TLS certificates by Zabbix agent 2/tls.cert.days_left[{#HOST},{#PORT}])<{$CERT.EXPIRY.WARN}'
+                  name: 'Certificate {#HOST}:{#PORT} expires in less than {$CERT.EXPIRY.WARN} days'
+                  opdata: '{ITEM.LASTVALUE1} left'
+                  priority: WARNING
+                  description: 'Plan the renewal. ACME clients usually renew at 30 days left, so this means the automatic renewal did not happen.'
+                  dependencies:
+                    - name: 'Certificate {#HOST}:{#PORT} expires in less than {$CERT.EXPIRY.HIGH} days'
+                      expression: 'last(/TLS certificates by Zabbix agent 2/tls.cert.days_left[{#HOST},{#PORT}])<{$CERT.EXPIRY.HIGH}'
+                  tags:
+                    - tag: scope
+                      value: notice
+            - uuid: 318bef377ecb4123bdebc978525f9ce8
+              name: 'Certificate {#HOST}:{#PORT}: validation result'
+              type: DEPENDENT
+              key: 'tls.cert.validation[{#HOST},{#PORT}]'
+              value_type: CHAR
+              trends: '0'
+              description: 'valid, invalid or valid-but-self-signed, as reported by Zabbix agent 2.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.result.value
+              master_item:
+                key: 'web.certificate.get[{#HOST},{#PORT}]'
+              tags:
+                - tag: component
+                  value: certificate
+              trigger_prototypes:
+                - uuid: 3ceda7730da247e3a484b0e3d5747e09
+                  expression: 'last(/TLS certificates by Zabbix agent 2/tls.cert.validation[{#HOST},{#PORT}])<>"valid"'
+                  name: 'Certificate {#HOST}:{#PORT} is not valid'
+                  opdata: '{ITEM.LASTVALUE1}'
+                  priority: HIGH
+                  description: 'The certificate failed validation: expired, wrong host name, untrusted or self-signed issuer. Clients will refuse the connection.'
+                  tags:
+                    - tag: scope
+                      value: security
+            - uuid: eb9a3a13374d4b97b935c938199b1ae0
+              name: 'Certificate {#HOST}:{#PORT}: issuer'
+              type: DEPENDENT
+              key: 'tls.cert.issuer[{#HOST},{#PORT}]'
+              value_type: CHAR
+              trends: '0'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.issuer
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1d
+              master_item:
+                key: 'web.certificate.get[{#HOST},{#PORT}]'
+              tags:
+                - tag: component
+                  value: certificate
+          trigger_prototypes:
+            - uuid: 3c537ccb6079445b8bdc6126cc25ef84
+              expression: 'nodata(/TLS certificates by Zabbix agent 2/web.certificate.get[{#HOST},{#PORT}],{$CERT.NODATA})=1'
+              name: 'Certificate {#HOST}:{#PORT}: no data for {$CERT.NODATA}'
+              priority: AVERAGE
+              description: 'Zabbix agent 2 could not read the certificate: endpoint down, DNS, firewall, or TLS handshake failure. See the raw data item for the error.'
+              tags:
+                - tag: scope
+                  value: availability
+      tags:
+        - tag: class
+          value: application
+        - tag: target
+          value: tls
+      macros:
+        - macro: '{$CERT.ENDPOINTS}'
+          value: 'www.example.com:443'
+          description: 'Endpoints to watch: host or host:port, separated by commas or spaces.'
+        - macro: '{$CERT.EXPIRY.WARN}'
+          value: '21'
+          description: 'Warning when fewer days are left.'
+        - macro: '{$CERT.EXPIRY.HIGH}'
+          value: '7'
+          description: 'High severity when fewer days are left.'
+        - macro: '{$CERT.CHECK.INTERVAL}'
+          value: 1h
+          description: 'How often each certificate is read.'
+        - macro: '{$CERT.DISCOVERY.INTERVAL}'
+          value: 1h
+          description: 'How often {$CERT.ENDPOINTS} is read again.'
+        - macro: '{$CERT.NODATA}'
+          value: 3h
+          description: 'Alert when a certificate could not be read for this long.'

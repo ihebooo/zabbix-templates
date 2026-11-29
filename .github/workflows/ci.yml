@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ShellCheck
+        run: shellcheck tests/*.sh
+      - name: Static template checks (uuids, item references, macros, UserParameters)
+        run: |
+          pip install --quiet pyyaml
+          python3 tests/validate.py
+
+  zabbix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start Zabbix 7.0, agent 2 and a PostgreSQL primary + standby
+        run: docker compose -f tests/compose.yaml up -d --build --wait --wait-timeout 300 || docker compose -f tests/compose.yaml ps -a
+      - name: UserParameters answer on the agent
+        run: |
+          zget() { docker compose -f tests/compose.yaml exec -T agent zabbix_agent2 -t "$1"; }
+          # the standby needs a few seconds after pg_basebackup before it accepts connections
+          for _ in $(seq 1 60); do
+            zget 'pg.repl.is_standby[pg-standby,5432,zbx_monitor,postgres]' | grep -q '|1]' && break
+            sleep 2
+          done
+          for host in pg-primary pg-standby; do
+            for k in is_standby lag_seconds standbys slots_inactive slots_retained_bytes; do
+              zget "pg.repl.$k[$host,5432,zbx_monitor,postgres]"
+            done
+          done | tee /tmp/up.txt
+          ! grep -q 'ZBX_NOTSUPPORTED' /tmp/up.txt
+          zget 'web.certificate.get[github.com,443]' | grep -q '"not_after"'
+      - name: Import templates and check real data end to end
+        run: tests/e2e.sh
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f tests/compose.yaml ps -a; docker compose -f tests/compose.yaml logs --no-color --tail 200
+      - name: Stop
+        if: always()
+        run: docker compose -f tests/compose.yaml down -v

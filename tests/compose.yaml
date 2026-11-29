@@ -1,0 +1,76 @@
+# End-to-end test bench: a real Zabbix 7.0 server and frontend, one Zabbix agent 2 with the
+# UserParameters, and a PostgreSQL 16 primary + hot standby to watch.
+# CI only — passwords are throwaway.
+name: zbxtest
+
+services:
+  zabbix-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:alpine-7.0-latest
+    environment:
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+      ZBX_CACHEUPDATEFREQUENCY: "10"     # pick up new hosts/items fast
+    depends_on: [zabbix-db]
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-7.0-latest
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+      PHP_TZ: UTC
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on: [zabbix-server]
+
+  agent:
+    build:
+      context: ..
+      dockerfile: tests/agent.Dockerfile
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      ZBX_HOSTNAME: ci-agent
+      PGPASSWORD: zbx-ci-only          # stands in for ~zabbix/.pgpass
+    depends_on: [zabbix-server, pg-standby]
+
+  pg-primary:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+    command: [postgres, -c, wal_level=replica, -c, max_wal_senders=5, -c, max_replication_slots=5]
+    volumes:
+      - ./pg-primary-init.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      retries: 30
+
+  pg-standby:
+    image: postgres:16
+    user: postgres
+    environment:
+      PGPASSWORD: replicator
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          until pg_isready -h pg-primary -U replicator -q; do sleep 1; done
+          pg_basebackup -h pg-primary -U replicator -D "$$PGDATA" -R -X stream -C -S standby1 --checkpoint=fast
+          chmod 700 "$$PGDATA"
+        fi
+        exec postgres -c hot_standby=on
+    depends_on:
+      pg-primary:
+        condition: service_healthy
