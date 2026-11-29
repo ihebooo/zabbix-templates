@@ -5,9 +5,10 @@
 #   3. wait until real values arrive and check them
 #   4. create an orphan replication slot and check the alert fires
 # Needs: curl, jq, docker compose. Exit 0 = all good.
-set -euo pipefail
-# Zabbix macros like '{$CERT.ENDPOINTS}' are meant literally:
+#
+# Zabbix macros such as '{$CERT.ENDPOINTS}' are single-quoted on purpose (no shell expansion).
 # shellcheck disable=SC2016
+set -euo pipefail
 cd "$(dirname "$0")/.."
 
 API=${ZABBIX_API:-http://127.0.0.1:8080/api_jsonrpc.php}
