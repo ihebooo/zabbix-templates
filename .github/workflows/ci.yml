@@ -25,9 +25,10 @@ jobs:
       - name: UserParameters answer on the agent
         run: |
           zget() { docker compose -f tests/compose.yaml exec -T agent zabbix_agent2 -t "$1"; }
+          docker compose -f tests/compose.yaml exec -T agent grep -h '^Include' /etc/zabbix/zabbix_agent2.conf
           # the standby needs a few seconds after pg_basebackup before it accepts connections
           for _ in $(seq 1 60); do
-            zget 'pg.repl.is_standby[pg-standby,5432,zbx_monitor,postgres]' | grep -q '|1]' && break
+            zget 'pg.repl.is_standby[pg-standby,5432,zbx_monitor,postgres]' | grep -q '|1\]' && break
             sleep 2
           done
           for host in pg-primary pg-standby; do
@@ -35,7 +36,7 @@ jobs:
               zget "pg.repl.$k[$host,5432,zbx_monitor,postgres]"
             done
           done | tee /tmp/up.txt
-          ! grep -q 'ZBX_NOTSUPPORTED' /tmp/up.txt
+          if grep -q 'ZBX_NOTSUPPORTED' /tmp/up.txt; then echo 'a UserParameter is not supported'; exit 1; fi
           zget 'web.certificate.get[github.com,443]' | grep -q '"not_after"'
       - name: Import templates and check real data end to end
         run: tests/e2e.sh

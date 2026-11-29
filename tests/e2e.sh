@@ -6,6 +6,8 @@
 #   4. create an orphan replication slot and check the alert fires
 # Needs: curl, jq, docker compose. Exit 0 = all good.
 set -euo pipefail
+# Zabbix macros like '{$CERT.ENDPOINTS}' are meant literally:
+# shellcheck disable=SC2016
 cd "$(dirname "$0")/.."
 
 API=${ZABBIX_API:-http://127.0.0.1:8080/api_jsonrpc.php}
@@ -73,7 +75,7 @@ mkhost() {
         interfaces: [{type: 1, main: 1, useip: 0, ip: "", dns: "agent", port: "10050"}]}')" \
       | jq -r '.hostids[0]'
 }
-m() { jq -nc '[$ARGS.positional | _nwise(2) | {macro: .[0], value: .[1]}]' --args "$@"; }
+m() { jq -nc '$ARGS.positional as $a | [range(0; $a | length; 2) | {macro: $a[.], value: $a[. + 1]}]' --args "$@"; }
 
 H_TLS=$(mkhost ci-tls "$TLS_T" "$(m '{$CERT.ENDPOINTS}' 'github.com:443, example.com' \
     '{$CERT.DISCOVERY.INTERVAL}' 20s '{$CERT.CHECK.INTERVAL}' 20s)")
